@@ -16,7 +16,7 @@ Linux on x86-64 (the tools installer downloads Linux x86-64 builds). No sudo is 
 |---|---|---|
 | everything | Python 3.14 and the project's packages | [uv](https://docs.astral.sh/uv/): `curl -LsSf https://astral.sh/uv/install.sh \| sh`, then `uv sync` (uv fetches Python 3.14 itself) |
 | everything | git, curl, bzip2 | usually already there (`sudo apt install git curl bzip2` otherwise) |
-| the Portolan browser, built once | Node 24, pnpm | [nvm](https://github.com/nvm-sh/nvm): `nvm install 24`, then `corepack enable pnpm` (or `npm install -g pnpm`) |
+| the Portolan browser, built once (about 4 GB of memory, or copy a build) | Node 24, pnpm | [nvm](https://github.com/nvm-sh/nvm): `nvm install 24`, then `corepack enable pnpm` (or `npm install -g pnpm`) |
 | importing rasters | GDAL (`gdal_translate`, `gdaldem`, `gdal_calc`, `gdal_edit`) | `scripts/tools.sh` |
 | importing point clouds | PDAL, untwine | `scripts/tools.sh` |
 | tiles, when vector data changed | tippecanoe 2.x | `scripts/tools.sh` |
@@ -33,7 +33,8 @@ uv sync
 # once: build the Portolan browser next to this folder (the release copies it to public/browser/);
 # e828947 is the commit tested with this POC (CHARTROOM_BROWSER_DIST points elsewhere)
 git clone https://github.com/portolan-sdi/portolan-browser.git ../portolan-browser
-(cd ../portolan-browser && git checkout e828947 && pnpm install --frozen-lockfile && DYNAMIC_CONFIG=true pnpm build)
+(cd ../portolan-browser && git checkout e828947 && pnpm install --frozen-lockfile && NODE_OPTIONS=--max-old-space-size=4096 DYNAMIC_CONFIG=true pnpm build)
+# the build peaks at about 3.6 GB of memory; on a smaller machine build elsewhere and copy dist/ (62 MB, the same for any address)
 ./scripts/pilot.sh          # tools, then rebuild from scratch (about 9 min with downloads cached: the IHO layer is 149 MB of polygons, the orthophoto and LIDAR grids 2.2 GB, kept in var/inbox)
 uv run chartroom serve      # http://localhost:8000/  (Range + CORS)
 ```
