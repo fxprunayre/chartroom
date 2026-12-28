@@ -8,19 +8,33 @@ A catalogue for any kind of resource, built from static files. The design is in 
 
 This POC covers one path through all of it. It imports a few Sextant records, their data and some vocabularies, releases a static tree, and queries it over plain HTTP from DuckDB or a browser.
 
+## Prerequisites
+
+Linux on x86-64 (the tools installer downloads Linux x86-64 builds). No sudo is needed for any of it.
+
+| Needed for | What | How to install |
+|---|---|---|
+| everything | Python 3.14 and the project's packages | [uv](https://docs.astral.sh/uv/): `curl -LsSf https://astral.sh/uv/install.sh \| sh`, then `uv sync` (uv fetches Python 3.14 itself) |
+| everything | git, curl, bzip2 | usually already there (`sudo apt install git curl bzip2` otherwise) |
+| the Portolan browser, built once | Node 24, pnpm | [nvm](https://github.com/nvm-sh/nvm): `nvm install 24`, then `corepack enable pnpm` (or `npm install -g pnpm`) |
+| importing rasters | GDAL (`gdal_translate`, `gdaldem`, `gdal_calc`, `gdal_edit`) | `scripts/tools.sh` |
+| importing point clouds | PDAL, untwine | `scripts/tools.sh` |
+| tiles, when vector data changed | tippecanoe 2.x | `scripts/tools.sh` |
+| site styles | Tailwind CSS CLI 4 | `scripts/tools.sh` (without it, a release uses the last compiled `web/dist/site.css`) |
+
+`scripts/tools.sh` installs these under `var/tools` (about 1.3 GB, once): the Tailwind CLI, and GDAL, PDAL, untwine and tippecanoe from conda-forge with micromamba. `pilot.sh` runs it first, and the `chartroom` command finds the tools there after any installed on the system. A release whose data hasn't changed needs none of them.
+
+Disk: a full rebuild uses about 9 GB: downloads kept in `var/inbox` and `var/cache` (4.6 GB), the published tree `public/` (2.1 GB), the tools and the Python environment (2 GB).
+
 ## Run
 
 ```sh
 uv sync
-# once: build the Portolan browser next to this folder (the release copies it to public/browser/)
-# needs Node 24 and pnpm (corepack enable pnpm); e828947 is the commit tested with this POC
+# once: build the Portolan browser next to this folder (the release copies it to public/browser/);
+# e828947 is the commit tested with this POC (CHARTROOM_BROWSER_DIST points elsewhere)
 git clone https://github.com/portolan-sdi/portolan-browser.git ../portolan-browser
 (cd ../portolan-browser && git checkout e828947 && pnpm install --frozen-lockfile && DYNAMIC_CONFIG=true pnpm build)
-# tippecanoe (2.x) on the PATH for the PMTiles; without it, releases skip the tiles
-# GDAL command-line tools (gdal_translate, gdalinfo, gdaldem) for the rasters
-# scripts/tools.sh (pilot.sh runs it) puts in var/tools, no sudo: the Tailwind CSS CLI (site styles), and GDAL, PDAL, untwine
-# and tippecanoe from conda-forge (found by the chartroom command after any installed on the system)
-./scripts/pilot.sh          # rebuild from scratch (about 9 min: the IHO layer is 149 MB of polygons, the orthophoto and LIDAR grids 2.2 GB, kept in var/inbox)
+./scripts/pilot.sh          # tools, then rebuild from scratch (about 9 min with downloads cached: the IHO layer is 149 MB of polygons, the orthophoto and LIDAR grids 2.2 GB, kept in var/inbox)
 uv run chartroom serve      # http://localhost:8000/  (Range + CORS)
 ```
 
