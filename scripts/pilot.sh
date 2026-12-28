@@ -5,6 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 C="uv run chartroom"
 
+# Tailwind CLI, GDAL, PDAL, untwine and tippecanoe under var/tools (no sudo; skipped once installed):
+# the rasters, point clouds and tiles below need them on a machine that has none of its own
+scripts/tools.sh >/dev/null
+
 rm -rf var/authoring.ducklake* public
 
 $C init
@@ -75,8 +79,7 @@ $C import geonetwork --with-data --uuid 8d6d9239-ad6b-498a-bf19-9909aa3a6a4a \
   --select '_(20090212|20161003|20211008|20260318)_1m\.asc'
 # - LIDAR survey of the Orne estuary, 15/10/2012: the 1 m elevation model (GeoTIFF → COG) and the
 #   10 LAZ flight lines (698 MB zip, no CRS: EPSG:2154 from the record) merged into one COPC
-#   (137 million points). Needs PDAL and untwine: scripts/tools.sh installs them under var/tools.
-scripts/tools.sh >/dev/null
+#   (137 million points). Needs PDAL and untwine (installed above by scripts/tools.sh).
 $C import geonetwork --with-data --uuid 12fe8fbd-124c-4c77-9821-69ffbd37cc8b \
   --select '(_1m\.tif|LiDAR_Orne_20121015\.zip)\b'
 
