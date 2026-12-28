@@ -13,7 +13,9 @@ This POC covers one path through all of it. It imports a few Sextant records, th
 ```sh
 uv sync
 # once: build the Portolan browser next to this folder (the release copies it to public/browser/)
-(cd ../portolan-browser && pnpm install --frozen-lockfile && DYNAMIC_CONFIG=true pnpm build)
+# needs Node 24 and pnpm (corepack enable pnpm); e828947 is the commit tested with this POC
+git clone https://github.com/portolan-sdi/portolan-browser.git ../portolan-browser
+(cd ../portolan-browser && git checkout e828947 && pnpm install --frozen-lockfile && DYNAMIC_CONFIG=true pnpm build)
 # tippecanoe (2.x) on the PATH for the PMTiles; without it, releases skip the tiles
 # GDAL command-line tools (gdal_translate, gdalinfo, gdaldem) for the rasters
 # scripts/tools.sh (pilot.sh runs it) puts in var/tools, no sudo: the Tailwind CSS CLI (site styles), and GDAL, PDAL, untwine
