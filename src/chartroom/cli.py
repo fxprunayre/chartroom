@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 from . import lake
 from .config import SETTINGS
@@ -102,11 +104,28 @@ def cmd_sql(a):
                                           f"ATTACH 'ducklake:{SETTINGS.catalog_file}' AS lk (READ_ONLY, DATA_PATH '{SETTINGS.stac}/', OVERRIDE_DATA_PATH true); USE lk;"])
 
 
+def use_tools(env: Path) -> None:
+    """Find the tools scripts/tools.sh installs (a conda-forge environment), after any on the system.
+
+    When GDAL comes from there, also point PROJ and GDAL at the environment's data, as conda's activation
+    would: its Python tools (gdal_edit, gdal_calc) can't find proj.db without PROJ_DATA ("Open of
+    …/share/proj failed"), while its C tools find it on their own. A system GDAL keeps its own data.
+    """
+    bin_ = env / "bin"
+    if not bin_.is_dir():
+        return
+    if str(bin_) not in os.environ.get("PATH", "").split(os.pathsep):
+        os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + str(bin_)
+    gdal = shutil.which("gdalinfo")
+    if gdal and Path(gdal).resolve().parent == bin_.resolve():
+        for var, sub in (("PROJ_DATA", "share/proj"), ("GDAL_DATA", "share/gdal")):
+            if (env / sub).is_dir():
+                os.environ.setdefault(var, str(env / sub))
+
+
 def main(argv=None):
     # GDAL, PDAL, untwine and tippecanoe from scripts/tools.sh (conda-forge, no sudo), after the system's own
-    tools = SETTINGS.var / "tools" / "pdal" / "bin"
-    if tools.is_dir() and str(tools) not in os.environ.get("PATH", "").split(os.pathsep):
-        os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + str(tools)
+    use_tools(SETTINGS.var / "tools" / "pdal")
     p = argparse.ArgumentParser(prog="chartroom", description="Chartroom: a catalogue of data and metadata on DuckLake, Portolan STAC and OGC API Records")
     sub = p.add_subparsers(required=True)
     sub.add_parser("init", help="create the authoring lake and schemas").set_defaults(fn=cmd_init)
