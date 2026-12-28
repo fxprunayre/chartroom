@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="fr"><!-- lang selects the Pagefind index (records are indexed as French) -->
+<head>
+<title>Search · <!--SITE--></title>
+<!--HEAD-->
+</head>
+<body>
+<!--HEADER:search-->
+<main class="container-page flex-1 py-8">
+  <h1 class="text-3xl">Search</h1>
+  <p class="mt-2 max-w-3xl text-slate-500">Metadata, vocabulary labels (a cruise finds its ship, a sea area its datasets) and the values inside the data. Leave the box empty to list everything.</p>
+  <form class="mt-5 flex max-w-2xl gap-2" id="form" role="search">
+    <input id="q" class="input" type="search" placeholder="Search datasets, ships, places, values…" autocomplete="off" aria-label="Search">
+    <button class="btn" type="submit">Search</button>
+  </form>
+  <div class="mt-6 grid items-start gap-8 md:grid-cols-[15rem_minmax(0,1fr)]">
+    <aside id="filters" aria-label="Filters" class="md:sticky md:top-20 md:max-h-[calc(100vh-6rem)] md:overflow-y-auto md:pr-2"></aside>
+    <section>
+      <div class="mb-3 flex flex-wrap gap-2" id="chips"></div>
+      <div class="mb-1 text-sm text-slate-500" id="count" role="status">Loading…</div>
+      <div id="results" class="divide-y divide-slate-200 border-t border-slate-200"></div>
+      <nav class="mt-6 flex flex-wrap items-center gap-1" id="pager" aria-label="Pages"></nav>
+    </section>
+  </div>
+</main>
+<!--FOOTER-->
+<script type="module">
+const PAGE_SIZE = 20;
+// facet order in the sidebar; any other filter found in the index is appended
+const ORDER = ["type", "data", "format", "ship", "cruise", "sea area", "MSFD subregion", "catalogue", "group", "publisher"];
+const OPEN = new Set(["type", "data", "format", "ship", "sea area"]);
+
+const pagefind = await import("./pagefind/pagefind.js");
+// record URLs are site-absolute ("/r/<id>.html"): prefix them with where the site is served
+await pagefind.options({ excerptLength: 40, baseUrl: new URL(".", location.href).pathname });
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+// state ⇄ URL: ?q=…&f=ship:Thalassa&f=type:dataset&p=2
+const state = { q: "", filters: {}, page: 1 };
+function readUrl() {
+  const u = new URLSearchParams(location.search);
+  state.q = u.get("q") || "";
+  state.page = Math.max(1, parseInt(u.get("p") || "1", 10));
+  state.filters = {};
+  for (const f of u.getAll("f")) {
+    const i = f.indexOf(":");
+    if (i > 0) (state.filters[f.slice(0, i)] ||= []).push(f.slice(i + 1));
+  }
+}
+function writeUrl(push = true) {
+  const u = new URLSearchParams();
+  if (state.q) u.set("q", state.q);
+  for (const [k, vs] of Object.entries(state.filters)) for (const v of vs) u.append("f", `${k}:${v}`);
+  if (state.page > 1) u.set("p", state.page);
+  const url = location.pathname + (u.toString() ? "?" + u : "");
+  push ? history.pushState(null, "", url) : history.replaceState(null, "", url);
+}
+
+const allFilters = await pagefind.filters();   // every facet value, for a stable sidebar
+const facetNames = [...ORDER.filter((k) => k in allFilters), ...Object.keys(allFilters).filter((k) => !ORDER.includes(k)).sort()];
+let seq = 0;
+
+async function run() {
+  const my = ++seq;
+  const filters = Object.fromEntries(Object.entries(state.filters).filter(([, v]) => v.length).map(([k, v]) => [k, { any: v }]));
+  const term = state.q.trim() || null;          // null: every record that matches the filters
+  const search = await pagefind.search(term, { filters, sort: term ? undefined : { title: "asc" } });
+  if (my !== seq || !search) return;            // a newer search started meanwhile
+  const total = search.results.length;
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  state.page = Math.min(state.page, pages);
+  const slice = search.results.slice((state.page - 1) * PAGE_SIZE, state.page * PAGE_SIZE);
+  const data = await Promise.all(slice.map((r) => r.data()));
+  if (my !== seq) return;
+  renderFilters(search.filters);
+  renderChips();
+  $("count").textContent = total === 0 ? "No results." :
+    `${total} result${total > 1 ? "s" : ""}${term ? ` for “${state.q.trim()}”` : ""} · page ${state.page} of ${pages}`;
+  $("results").innerHTML = data.map(renderResult).join("");
+  renderPager(pages);
+}
+
+function renderResult(d) {
+  const f = d.filters || {};
+  const badges = [...(f.type || []).map((t) => `<span class="badge">${esc(t)}</span>`),
+                  ...(f.format || []).map((t) => `<span class="badge-grey">${esc(t)}</span>`),
+                  ...(f.data || []).filter((t) => t !== "with data").map((t) => `<span class="badge-amber">${esc(t)}</span>`)];
+  const tags = [...(f.ship || []), ...(f["sea area"] || [])];
+  const shown = tags.slice(0, 6), more = tags.length - shown.length;
+  return `<article class="grid grid-cols-[minmax(0,1fr)_8rem] gap-5 py-4"><div>
+      <h3 class="text-base leading-snug"><a href="${esc(d.url)}">${esc(d.meta.title || d.url)}</a></h3>
+      <div class="mt-1.5 flex flex-wrap gap-1.5">${badges.join("")}</div>
+      <p class="mt-2 text-sm text-slate-600">${state.q.trim() ? d.excerpt : esc(d.meta.description || "")}</p>
+      <div class="mt-2 flex flex-wrap gap-1">${shown.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}${more > 0 ? `<span class="tag">+${more} more</span>` : ""}</div>
+    </div>${d.meta.image ? `<img class="h-24 w-32 rounded-lg border border-slate-200 bg-slate-50 object-cover" src="${esc(d.meta.image)}" alt="" loading="lazy">` : "<div></div>"}</article>`;
+}
+
+function renderFilters(counts) {
+  const open = new Set([...document.querySelectorAll("#filters details[open]")].map((e) => e.dataset.k));
+  const first = !$("filters").children.length;
+  $("filters").innerHTML = facetNames.map((k) => {
+    const sel = state.filters[k] || [];
+    const values = Object.keys(allFilters[k]).sort((a, b) => a.localeCompare(b));
+    const isOpen = first ? OPEN.has(k) || sel.length : open.has(k) || sel.length;
+    return `<details class="border-b border-slate-200 py-2" data-k="${esc(k)}" ${isOpen ? "open" : ""}><summary class="cursor-pointer py-1 text-sm font-semibold text-brand-900">${esc(k[0].toUpperCase() + k.slice(1))}${sel.length ? ` <span class="badge">${sel.length}</span>` : ""}</summary>
+      <div class="mt-1 space-y-0.5">${values.map((v) => {
+        const n = counts?.[k]?.[v] ?? 0, on = sel.includes(v);
+        return `<label class="flex cursor-pointer items-center gap-2 py-0.5 text-[13px] leading-snug ${n || on ? "text-slate-700" : "text-slate-400"}"><input class="h-3.5 w-3.5 flex-none rounded border-slate-300 text-brand-500 focus:ring-brand-500" type="checkbox" data-k="${esc(k)}" value="${esc(v)}" ${on ? "checked" : ""}><span class="min-w-0 break-words">${esc(v)}</span><span class="ml-auto text-xs tabular-nums text-slate-400">${n}</span></label>`;
+      }).join("")}</div></details>`;
+  }).join("");
+}
+
+function renderChips() {
+  const chips = Object.entries(state.filters).flatMap(([k, vs]) => vs.map((v) =>
+    `<button class="chip" type="button" data-k="${esc(k)}" data-v="${esc(v)}" title="Remove this filter">${esc(k)}: <b>${esc(v)}</b> ✕</button>`));
+  if (chips.length > 1) chips.push(`<button class="chip-clear" type="button" data-clear>Clear all filters</button>`);
+  $("chips").innerHTML = chips.join("");
+}
+
+function renderPager(pages) {
+  if (pages <= 1) { $("pager").innerHTML = ""; return; }
+  const p = state.page, nums = new Set([1, pages, p - 1, p, p + 1, p - 2, p + 2].filter((n) => n >= 1 && n <= pages));
+  const B = "btn-outline min-w-9 px-2.5";
+  let html = `<button class="${B}" type="button" data-p="${p - 1}" ${p === 1 ? "disabled" : ""} aria-label="Previous page">‹</button>`, last = 0;
+  for (const n of [...nums].sort((a, b) => a - b)) {
+    if (n - last > 1) html += `<span class="px-1 text-slate-400">…</span>`;
+    html += n === p ? `<button class="btn min-w-9 px-2.5" type="button" data-p="${n}" aria-current="page">${n}</button>`
+                    : `<button class="${B}" type="button" data-p="${n}">${n}</button>`;
+    last = n;
+  }
+  $("pager").innerHTML = html + `<button class="${B}" type="button" data-p="${p + 1}" ${p === pages ? "disabled" : ""} aria-label="Next page">›</button>`;
+}
+
+// events
+let timer;
+$("q").addEventListener("input", () => {
+  clearTimeout(timer);
+  timer = setTimeout(() => { state.q = $("q").value; state.page = 1; writeUrl(false); run(); }, 200);
+});
+$("form").addEventListener("submit", (e) => { e.preventDefault(); state.q = $("q").value; state.page = 1; writeUrl(); run(); });
+$("filters").addEventListener("change", (e) => {
+  const { k } = e.target.dataset, v = e.target.value;
+  const cur = new Set(state.filters[k] || []);
+  e.target.checked ? cur.add(v) : cur.delete(v);
+  state.filters[k] = [...cur];
+  if (!cur.size) delete state.filters[k];
+  state.page = 1; writeUrl(); run();
+});
+$("chips").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.clear !== undefined) state.filters = {};
+  else {
+    state.filters[b.dataset.k] = (state.filters[b.dataset.k] || []).filter((v) => v !== b.dataset.v);
+    if (!state.filters[b.dataset.k].length) delete state.filters[b.dataset.k];
+  }
+  state.page = 1; writeUrl(); run();
+});
+$("pager").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-p]"); if (!b || b.disabled) return;
+  state.page = +b.dataset.p; writeUrl(); run(); scrollTo({ top: 0 });
+});
+addEventListener("popstate", () => { readUrl(); $("q").value = state.q; run(); });
+
+readUrl();
+$("q").value = state.q;
+document.body.dataset.ready = "1";
+run();
+</script>
+</body>
+</html>

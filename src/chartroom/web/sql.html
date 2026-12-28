@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<title>SQL console · <!--SITE--></title>
+<!--HEAD-->
+</head>
+<body>
+<!--HEADER:sql-->
+<main class="container-page flex-1 py-8">
+  <h1 class="text-3xl">SQL console</h1>
+  <p class="mt-2 max-w-3xl text-slate-500">DuckDB-WASM, in your browser, attaches the catalogue's frozen DuckLake over HTTP as <code>cat</code>: no server runs the query.</p>
+  <div class="mt-5 flex flex-wrap items-center gap-2">
+    <span class="mr-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Examples</span>
+    <button class="btn-outline" type="button" data-q="ships">Datasets by ship</button>
+    <button class="btn-outline" type="button" data-q="seas">Datasets by sea area</button>
+    <button class="btn-outline" type="button" data-q="join">Water bodies per MSFD subregion</button>
+    <button class="btn-outline" type="button" data-q="ports_raster">Ports near the rasters</button>
+    <button class="btn-outline" type="button" data-q="thau">Surval sites in Étang de Thau</button>
+    <button class="btn-outline" type="button" data-q="lagoons">Surval sites per lagoon (type T10)</button>
+    <button class="btn-outline" type="button" data-q="atalante">L'Atalante this year</button>
+    <button class="btn-outline" type="button" data-q="posidonia">Cruises over Posidonia</button>
+    <button class="btn-outline" type="button" data-q="lake">Lake overview</button>
+    <button class="btn-outline" type="button" data-q="tables">Lake tables</button>
+  </div>
+  <label for="sql" class="sr-only">SQL</label>
+  <textarea id="sql" spellcheck="false" class="input mt-4 h-48 font-mono text-[13px] leading-relaxed"></textarea>
+  <div class="mt-3 flex flex-wrap items-center gap-3">
+    <button class="btn" id="run" type="button">Run <kbd class="ml-1 rounded bg-white/20 px-1 text-[11px]">Ctrl ↵</kbd></button>
+    <span id="status" role="status" aria-live="polite" class="text-sm text-slate-500">Loading DuckDB…</span>
+  </div>
+  <section id="used" class="mt-5" aria-label="Datasets in this query" hidden></section>
+  <div id="out" class="mt-5"></div>
+</main>
+<!--FOOTER-->
+<script type="module">
+const EXAMPLES = {
+  ships: `SELECT s.pref_label->>'fr' AS ship, count(DISTINCT t.resource_id) AS datasets
+FROM cat.meta.tags t
+JOIN cat.vocab.concept_closure cc ON cc.uri = t.concept_uri
+JOIN cat.vocab.concepts s ON s.uri = cc.ancestor AND s.scheme_id = 'fleet' AND len(s.broader) > 0
+WHERE t.source = 'resolved' GROUP BY ALL ORDER BY datasets DESC`,
+  seas: `SELECT t.label AS sea_area, count(*) AS datasets, round(avg(t.confidence), 2) AS avg_confidence
+FROM cat.meta.tags t WHERE t.source IN ('spatial', 'spatial_near') AND t.scheme = 'iho-sea-areas'
+GROUP BY ALL ORDER BY datasets DESC`,
+  join: `SELECT s.srm_fr AS subregion, count(*) AS water_bodies
+FROM cat.simm.masses_d_eau_de_transition_france_entiere w
+JOIN cat.airesmarines.dcsmm_sous_regions_marines_france s ON ST_Intersects(w.geometry, s.geometry)
+GROUP BY ALL ORDER BY water_bodies DESC`,
+  // joins between layers: every lake table is a layer with a lon/lat geometry column
+  ports_raster: `-- seaports within 5 km of each raster's footprint (COG extents, lon/lat, from meta.rasters)
+WITH r AS (
+  SELECT DISTINCT collection,
+         ST_MakeEnvelope((bbox->>0)::DOUBLE, (bbox->>1)::DOUBLE, (bbox->>2)::DOUBLE, (bbox->>3)::DOUBLE) AS footprint
+  FROM cat.meta.rasters
+)
+SELECT r.collection AS raster, p.LOCODE, p.Name AS port, p.Status,
+       ST_Within(p.geometry, r.footprint) AS inside,
+       round(ST_Distance(p.geometry, r.footprint) * 111, 1) AS km_outside
+FROM r JOIN cat.sih.worldwide_list_of_seaports_version_2021 p
+  ON ST_DWithin(p.geometry, r.footprint, 0.05)
+ORDER BY raster, km_outside`,
+  thau: `-- Surval monitoring sites inside the water body FRDT10, Étang de Thau (spatial join on the Sandre polygon)
+SELECT s.LIEU_MNEMONIQUE AS site_code, s.LIEU_LIBELLE AS site, s.source_layer AS shape,
+       s.PROGRAMME AS programmes, s.DATEMIN::DATE AS first, s.DATEMAX::DATE AS last
+FROM cat.simm.masses_d_eau_de_transition_france_entiere w
+JOIN cat.surveillance_littorale.donnees_par_parametre s ON ST_Intersects(s.geometry, w.geometry)
+WHERE w.CdEuMasseDEau = 'FRDT10'
+ORDER BY last DESC, site`,
+  lagoons: `-- Surval monitoring sites inside the transitional water bodies of type T10 (spatial join),
+-- checked against the water body code Surval itself records for each site (DCE_MASSE_EAU)
+SELECT w.CdEuMasseDEau AS water_body, w.NomMasseDEau AS name,
+       count(DISTINCT s.LIEU_IDENTIFIANT) AS sites,
+       count(DISTINCT s.LIEU_IDENTIFIANT) FILTER (WHERE s.DCE_MASSE_EAU ILIKE '%' || w.CdMasseDEau || '%') AS same_code_in_surval,
+       string_agg(DISTINCT s.THEME, ', ') AS themes
+FROM cat.simm.masses_d_eau_de_transition_france_entiere w
+JOIN cat.surveillance_littorale.donnees_par_parametre s ON ST_Intersects(s.geometry, w.geometry)
+WHERE w.TypeMasseDEauTransition = 'T10'
+GROUP BY ALL ORDER BY sites DESC`,
+  atalante: `-- where was L'Atalante this year? its cruises (SISMER), with the IHO sea areas each track or box crosses
+WITH c AS MATERIALIZED (
+  SELECT CRUISE_NAME, START_DATE, END_DATE, DEPARTURE_PORT, ARRIVAL_PORT, LINK, geometry
+  FROM cat.ifremer.campagnes_oceanographiques_parcours_des_navires
+  WHERE VESSEL = 'L''Atalante' AND year(START_DATE) = (SELECT year(today()))  -- a subquery: DuckDB-WASM 2.0.1 crashes when today() is pushed into the lake scan
+)
+SELECT c.CRUISE_NAME AS cruise, c.START_DATE AS start, c.END_DATE AS "end", c.DEPARTURE_PORT AS from_port, c.ARRIVAL_PORT AS to_port,
+       string_agg(DISTINCT k.pref_label->>'en', ', ') AS sea_areas, any_value(c.LINK) AS page
+FROM c
+LEFT JOIN cat.vocab.concept_tiles g ON g.scheme_id = 'iho-sea-areas' AND ST_Intersects(c.geometry, g.geometry)
+LEFT JOIN cat.vocab.concepts k ON k.uri = g.uri
+GROUP BY ALL ORDER BY start`,
+  posidonia: `-- research cruises whose track crosses Posidonia meadows (EUNIS A5.535), per ship
+SELECT c.VESSEL AS ship, count(DISTINCT c.CRUISE_ID) AS cruises,
+       min(year(c.START_DATE)) AS first_year, max(year(c.START_DATE)) AS last_year,
+       string_agg(DISTINCT c.CRUISE_NAME, ', ')[:120] AS examples
+FROM cat.rebent.carte_dhabitats_physiques_des_fonds_marins_en h
+JOIN cat.ifremer.campagnes_oceanographiques_parcours_des_navires c ON ST_Intersects(c.geometry, h.geometry)
+WHERE h.EUNIS LIKE 'A5.535%' AND ST_Dimension(c.geometry) = 1  -- tracks only: a survey box overlapping a meadow says little
+GROUP BY ALL ORDER BY cruises DESC`,
+  // from the lake's metadata only (no data file is read): DuckLake's table info + DuckDB's catalog
+  lake: `-- tables, geometry layers, rows, files and size per part of the lake; rasters and point clouds sit beside it
+WITH t AS (
+  SELECT d.schema_name AS namespace, d.table_name, d.estimated_size AS rows, d.column_count AS columns,
+         i.file_count AS files, i.file_size_bytes + i.delete_file_size_bytes AS bytes,
+         EXISTS (SELECT 1 FROM duckdb_columns() c WHERE c.database_name = 'cat' AND c.schema_name = d.schema_name
+                 AND c.table_name = d.table_name AND c.data_type LIKE 'GEOMETRY%') AS geo
+  FROM duckdb_tables() d JOIN ducklake_table_info('cat') i USING (table_name)
+  WHERE d.database_name = 'cat'
+)
+SELECT CASE WHEN namespace IN ('meta', 'vocab', 'idx') THEN namespace || ' (catalogue)' ELSE 'data' END AS part,
+       count(*) AS tables_or_collections, count(*) FILTER (geo) AS geo_layers, count(DISTINCT namespace) AS namespaces,
+       sum(rows) AS rows, sum(files) AS files, round(sum(bytes) / 1e6, 1) AS mb
+FROM t GROUP BY ALL
+UNION ALL
+SELECT 'rasters (COG, beside the lake)', count(DISTINCT collection), NULL, count(DISTINCT namespace), NULL, count(*), round(sum(size) / 1e6, 1)
+FROM cat.meta.rasters
+UNION ALL
+SELECT 'point clouds (COPC, beside the lake)', count(*), NULL, count(DISTINCT namespace), sum(count), count(*), round(sum(size) / 1e6, 1)
+FROM cat.meta.pointclouds
+ORDER BY part`,
+  tables: `-- every lake table, largest first
+SELECT d.schema_name AS namespace, d.table_name, d.estimated_size AS rows, d.column_count AS columns,
+       i.file_count AS files, round((i.file_size_bytes + i.delete_file_size_bytes) / 1e6, 2) AS mb,
+       (SELECT any_value(c.column_name) FROM duckdb_columns() c WHERE c.database_name = 'cat' AND c.schema_name = d.schema_name
+          AND c.table_name = d.table_name AND c.data_type LIKE 'GEOMETRY%') AS geometry
+FROM duckdb_tables() d JOIN ducklake_table_info('cat') i USING (table_name)
+WHERE d.database_name = 'cat'
+ORDER BY mb DESC`,
+};
+const $ = (id) => document.getElementById(id);
+const status = (msg, err = false) => { $("status").textContent = msg; $("status").className = "text-sm " + (err ? "font-medium text-red-700" : "text-slate-500"); };
+// binary values (geometries as WKB, blobs) are shown by their size, not as thousands of numbers
+const cell = (v) => v instanceof Uint8Array ? `‹${v.length.toLocaleString()} bytes›` : v;
+// a resource id as a page name, as lake.path_id does: other characters than A-Z a-z 0-9 . _ - become ~XX
+const pathId = (id) => String(id).replace(/[^A-Za-z0-9._-]/gu, (c) => [...new TextEncoder().encode(c)].map((b) => "~" + b.toString(16).toUpperCase().padStart(2, "0")).join(""));
+const html = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+// DATE and TIMESTAMP columns arrive as epoch milliseconds
+const dated = (type, v) => {
+  if (v == null || typeof v !== "number") return v;
+  const t = String(type);
+  if (t.startsWith("Date")) return new Date(v).toISOString().slice(0, 10);
+  if (t.startsWith("Timestamp")) return new Date(v).toISOString().replace("T", " ").replace(/(\.000)?Z$/, "");
+  return v;
+};
+const esc = (v) => String(cell(v) ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+let conn;
+try {
+  const duckdb = await import("https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.33.1-dev136.0/+esm");
+  const bundle = await duckdb.selectBundle(duckdb.getJsDelivrBundles());
+  const workerUrl = URL.createObjectURL(new Blob([`importScripts("${bundle.mainWorker}");`], { type: "text/javascript" }));
+  const db = new duckdb.AsyncDuckDB(new duckdb.ConsoleLogger(duckdb.LogLevel.WARNING), new Worker(workerUrl));
+  await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
+  conn = await db.connect();
+  const version = (await conn.query("SELECT version() AS v")).toArray()[0].v;
+  console.warn("duckdb", version);
+  const lakeUrl = new URL("_lake/current.ducklake", document.baseURI).href;
+  await conn.query("INSTALL ducklake; LOAD ducklake; INSTALL spatial; LOAD spatial;");
+  // data files next to this page, whatever base URL the release was built with (the frozen lake stores an absolute DATA_PATH)
+  const dataUrl = new URL("stac/", document.baseURI).href;
+  await conn.query(`ATTACH 'ducklake:${lakeUrl}' AS cat (READ_ONLY, DATA_PATH '${dataUrl}', OVERRIDE_DATA_PATH true)`);
+  status(`Ready: DuckDB ${version}, lake attached from ${lakeUrl}`);
+  document.body.dataset.ready = "true";
+} catch (e) {
+  status(`Could not start: ${e.message ?? e}`, true);
+  console.error("setup failed:", e.message ?? e);
+  document.body.dataset.ready = "error";
+  conn = undefined;
+}
+
+async function run() {
+  if (!conn) return;
+  const t = performance.now();
+  status("Running…");
+  try {
+    const res = await conn.query($("sql").value);
+    const fields = res.schema.fields;
+    const cols = fields.map((f) => f.name);
+    const rows = res.toArray();
+    $("out").innerHTML = `<div class="table-wrap"><table><thead><tr>${cols.map((c) => `<th scope="col">${esc(c)}</th>`).join("")}</tr></thead><tbody>` +
+      rows.map((r) => `<tr class="hover:bg-slate-50">${fields.map((f) => `<td class="font-mono text-xs">${esc(dated(f.type, r[f.name]))}</td>`).join("")}</tr>`).join("") + "</tbody></table></div>";
+    status(`${rows.length} rows in ${Math.round(performance.now() - t)} ms`);
+    await used($("sql").value).catch((e) => console.warn("datasets in this query:", e));
+    document.body.dataset.done = "true";
+  } catch (e) {
+    status(e.message ?? String(e), true);
+    document.body.dataset.done = "error";
+  }
+}
+// "Datasets in this query": the lake tables the query names (cat.<group>.<table>), with their records from the lake
+// itself (meta.resources, meta.tables, meta.columns, vocab.schemes) and the columns the query mentions
+function tablesIn(sql) {
+  const code = sql.replace(/--[^\n]*/g, " ").replace(/\/\*[\s\S]*?\*\//g, " ");
+  const found = new Map();
+  for (const m of code.matchAll(/\bcat\s*\.\s*("?)([A-Za-z_]\w*)\1\s*\.\s*("?)([A-Za-z_]\w*)\3/gi))
+    found.set(`${m[2]}.${m[4]}`.toLowerCase(), { group: m[2].toLowerCase(), table: m[4].toLowerCase() });
+  return { code, tables: [...found.values()] };
+}
+const words = (code) => new Set((code.match(/[A-Za-z_\u00C0-\u024F][\w\u00C0-\u024F]*/g) || []).map((w) => w.toLowerCase()));
+const q = (v) => `'${String(v).replace(/'/g, "''")}'`;
+const label = (j) => { try { const o = typeof j === "string" ? JSON.parse(j) : j; return o?.en ?? o?.fr ?? Object.values(o ?? {})[0]; } catch { return j; } };
+const CATALOGUE = { meta: "catalogue records", idx: "search index", vocab: "vocabularies" };
+
+async function used(sql) {
+  const box = $("used");
+  const { code, tables } = tablesIn(sql);
+  if (!tables.length) { box.hidden = true; box.innerHTML = ""; return; }
+  const names = tables.map((t) => `${t.group}.${t.table}`);
+  const inList = names.map(q).join(", ");
+  const rows = async (s) => (await conn.query(s)).toArray().map((r) => r.toJSON());
+  const ds = await rows(`SELECT t.lake_table, r.id, r.type, r.title::VARCHAR AS title, r.publisher, r.license,
+      r.temporal_start::DATE::VARCHAR AS t0, r.temporal_end::DATE::VARCHAR AS t1, t.title AS table_title,
+      (SELECT count(*) FROM cat.meta.tables t2 WHERE t2.resource_id = r.id) AS ntables
+    FROM cat.meta.tables t JOIN cat.meta.resources r ON r.id = t.resource_id WHERE t.lake_table IN (${inList})`);
+  const cs = await rows(`SELECT c.lake_table, c.name, c.type, c.concept_scheme, s.title::VARCHAR AS scheme,
+      c.stats->>'distinct' AS n_distinct, c.stats->>'nulls' AS nulls, c.stats->>'rows' AS n_rows
+    FROM cat.meta.columns c LEFT JOIN cat.vocab.schemes s ON s.id = c.concept_scheme WHERE c.lake_table IN (${inList})`);
+  const vocab = names.some((n) => n.startsWith("vocab."))
+    ? await rows(`SELECT id, title::VARCHAR AS title, source_href FROM cat.vocab.schemes ORDER BY id`) : [];
+  const w = words(code);
+  const literal = code.toLowerCase();
+  const card = (inner) => `<article class="card p-4">${inner}</article>`;
+  const cards = [];
+  for (const d of ds) {
+    const mine = cs.filter((c) => c.lake_table === d.lake_table && w.has(c.name.toLowerCase()));
+    const when = d.t0 ? `${d.t0}${d.t1 && d.t1 !== d.t0 ? ` → ${d.t1}` : ""}` : "";
+    cards.push(card(`
+      <div class="flex flex-wrap items-baseline gap-2">
+        <a class="font-semibold text-brand-700 hover:underline" href="r/${pathId(d.id)}.html">${html(label(d.title))}</a>
+        <span class="badge">${html(d.type)}</span>
+      </div>
+      <p class="mt-1 break-all font-mono text-xs text-slate-500">cat.${html(d.lake_table)}${d.ntables > 1 && d.table_title ? ` · ${html(d.table_title)}` : ""}</p>
+      <dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-sm">
+        ${d.publisher ? `<dt class="text-slate-500">Producer</dt><dd>${html(d.publisher)}</dd>` : ""}
+        ${when ? `<dt class="text-slate-500">Period</dt><dd>${html(when)}</dd>` : ""}
+        <dt class="text-slate-500">Licence</dt><dd class="line-clamp-2" title="${html(d.license ?? "")}">${d.license ? html(d.license) : '<span class="text-slate-400">not stated</span>'}</dd>
+      </dl>
+      ${mine.length ? `<p class="mt-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Columns used</p>
+        <ul class="mt-1 divide-y divide-slate-100 text-sm">${mine.map((c) => `<li class="flex flex-wrap items-baseline gap-x-2 py-1">
+          <code class="font-mono text-xs text-brand-900">${html(c.name)}</code>
+          <span class="text-xs text-slate-500">${html(c.type)}${c.n_distinct != null ? ` · ${Number(c.n_distinct).toLocaleString()} distinct values${Number(c.nulls) ? `, ${Number(c.nulls).toLocaleString()} empty` : ""}` : ""}</span>
+          ${c.concept_scheme ? `<span class="badge-amber" title="values linked to this vocabulary">${html(label(c.scheme) ?? c.concept_scheme)}</span>` : ""}</li>`).join("")}</ul>` : ""}`));
+  }
+  const known = new Set(ds.map((d) => d.lake_table));
+  const other = tables.filter((t) => !known.has(`${t.group}.${t.table}`));
+  const groups = [...new Set(other.map((t) => t.group))];
+  for (const g of groups) {
+    const list = other.filter((t) => t.group === g).map((t) => `<code class="text-xs">cat.${html(g)}.${html(t.table)}</code>`).join(", ");
+    let extra = "";
+    if (g === "vocab" && vocab.length) {
+      const named = vocab.filter((v) => literal.includes(`'${v.id.toLowerCase()}'`));
+      extra = `<ul class="mt-2 list-disc pl-5 text-sm">${(named.length ? named : vocab).map((v) =>
+        `<li>${html(label(v.title) ?? v.id)} <span class="font-mono text-xs text-slate-500">${html(v.id)}</span>${v.source_href ? ` · <a class="text-brand-700 hover:underline" href="${html(v.source_href)}">source</a>` : ""}</li>`).join("")}</ul>
+        ${named.length ? "" : '<p class="mt-1 text-xs text-slate-500">All vocabularies: the query names none by its id.</p>'}`;
+    }
+    cards.push(card(`<div class="font-semibold">${html(CATALOGUE[g] ? CATALOGUE[g][0].toUpperCase() + CATALOGUE[g].slice(1) : "Other tables")}</div>
+      <p class="mt-1">${list}</p>${extra}`));
+  }
+  const n = ds.length;
+  box.innerHTML = `<details open><summary class="cursor-pointer text-sm font-semibold uppercase tracking-wide text-slate-500">Datasets in this query
+      <span class="ml-1 font-normal normal-case tracking-normal">· ${n} dataset${n === 1 ? "" : "s"}${groups.length ? ` + ${groups.map((g) => CATALOGUE[g] ?? g).join(", ")}` : ""}</span></summary>
+    <div class="mt-2 grid gap-3 lg:grid-cols-2">${cards.join("")}</div></details>`;
+  box.hidden = false;
+}
+$("run").addEventListener("click", run);
+$("sql").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run(); } });
+document.querySelectorAll("[data-q]").forEach((b) => b.addEventListener("click", () => { $("sql").value = EXAMPLES[b.dataset.q]; run(); }));
+$("sql").value = EXAMPLES.ships;
+// ?q= is an example's name (?q=ships) or the SQL itself (links from the resource pages)
+const auto = new URLSearchParams(location.search).get("q");
+if (auto) { $("sql").value = EXAMPLES[auto] ?? auto; run(); }
+</script>
+</body>
+</html>

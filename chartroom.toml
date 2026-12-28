@@ -1,0 +1,14 @@
+# Chartroom settings (read by src/chartroom/config.py)
+
+# What happens to an original file once it is converted (PLAN.md D7), by file extension.
+#   keep       a copy is published beside the converted data, under source/<sha>/<file>
+#   reference  no copy: its URL, size and checksum are recorded in meta.sources and the
+#              collection links to it, so it can be fetched again from where it came from
+# Choose "reference" only for conversions that lose nothing the original holds.
+[originals]
+default = "keep"
+".tif" = "reference"    # GeoTIFF → COG: same pixels, same georeferencing, lossless compression
+".tiff" = "reference"
+".asc" = "reference"    # ASCII grid → COG: the same values exactly (integers of the grid's last decimal, with a scale)
+".laz" = "reference"    # LAS/LAZ → COPC: every point, coordinates exact (same scale); only the scan angle is
+".las" = "reference"    #   rounded to LAS 1.4's 0.006° steps. A zip of such files follows them.

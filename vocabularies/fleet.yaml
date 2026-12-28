@@ -1,0 +1,40 @@
+# French Oceanographic Fleet, from
+# https://www.ifremer.fr/fr/flotte-oceanographique-francaise/decouvrez-les-navires-de-la-flotte-oceanographique-francaise
+# (read 2026-12-22). The page has no identifiers: URIs are minted here.
+# NVS C17 (ICES platform codes) matches are to be added as skos:exactMatch once looked up.
+scheme:
+  id: fleet
+  title: {fr: Flotte océanographique française, en: French Oceanographic Fleet}
+  source_href: https://www.ifremer.fr/fr/flotte-oceanographique-francaise/decouvrez-les-navires-de-la-flotte-oceanographique-francaise
+categories:
+  - id: navires-hauturiers
+    label: {fr: Navires hauturiers, en: Deep-sea vessels}
+    members:
+      - {id: l-atalante, label: "L'Atalante", alt: [Atalante]}
+      - {id: marion-dufresne, label: Marion Dufresne, alt: [Marion Dufresne II]}
+      - {id: thalassa, label: Thalassa}
+      - {id: pourquoi-pas, label: "Pourquoi pas ?", alt: ["Pourquoi pas", "Pourquoi Pas?"]}
+  - id: navires-cotiers
+    label: {fr: Navires côtiers, en: Coastal vessels}
+    members:
+      - {id: tethys-ii, label: Téthys II, alt: [Tethys II, Tethys 2]}
+      - {id: cotes-de-la-manche, label: Côtes de la Manche, alt: [Cotes de la Manche]}
+      - {id: l-europe, label: "L'Europe", alt: [Europe]}
+      - {id: haliotis, label: Haliotis}
+      - {id: thalia, label: Thalia}
+      - {id: antea, label: Antéa, alt: [Antea]}
+  - id: engins-sous-marins
+    label: {fr: Engins sous-marins, en: Underwater vehicles}
+    members:
+      - {id: ulyx, label: Ulyx}
+      - {id: nautile, label: Nautile}
+      - {id: ariane, label: Ariane}
+      - {id: victor-6000, label: Victor 6000}
+      - {id: asterx, label: AsterX, alt: [Asterx]}
+      - {id: idefx, label: IdefX, alt: [Idefx]}
+  - id: anciens-navires
+    label: {fr: Anciens navires, en: Former vessels}
+    # not on the fleet page; added because cruise DOIs (DataCite) name them
+    members:
+      - {id: le-suroit, label: Le Suroît, alt: [Suroit, Le Suroit]}
+      - {id: le-nadir, label: Le Nadir, alt: [Nadir]}
